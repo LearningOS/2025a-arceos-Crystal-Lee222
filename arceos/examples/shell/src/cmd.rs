@@ -27,6 +27,8 @@ const CMD_TABLE: &[(&str, CmdHandler)] = &[
     ("pwd", do_pwd),
     ("rm", do_rm),
     ("uname", do_uname),
+    ("rename", do_rename),  // ←←← 新增
+    ("mv", do_mv),          // ←←← 新增
 ];
 
 fn file_type_to_char(ty: FileType) -> char {
@@ -290,4 +292,30 @@ fn split_whitespace(str: &str) -> (&str, &str) {
     let str = str.trim();
     str.find(char::is_whitespace)
         .map_or((str, ""), |n| (&str[..n], str[n + 1..].trim()))
+}
+
+fn do_rename(args: &str) {
+    let (old_path, new_path) = split_whitespace(args);
+    if old_path.is_empty() || new_path.is_empty() {
+        print_err!("rename", "Usage: rename <old_path> <new_path>");
+        return;
+    }
+
+    match std::fs::rename(old_path, new_path) {
+        Ok(()) => (),
+        Err(e) => print_err!("rename", format_args!("cannot rename '{}' to '{}'", old_path, new_path), e),
+    }
+}
+
+fn do_mv(args: &str) {
+    let (src, dst) = split_whitespace(args);
+    if src.is_empty() || dst.is_empty() {
+        print_err!("mv", "Usage: mv <src> <dst>");
+        return;
+    }
+
+    match std::fs::rename(src, dst) {
+        Ok(()) => (),
+        Err(e) => print_err!("mv", format_args!("cannot move '{}' to '{}'", src, dst), e),
+    }
 }

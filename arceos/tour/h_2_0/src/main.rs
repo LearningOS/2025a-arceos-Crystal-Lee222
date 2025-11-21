@@ -55,21 +55,57 @@ fn main() {
         match vcpu_run(&mut arch_vcpu) {
             Ok(exit_reason) => match exit_reason {
                 AxVCpuExitReason::Nothing => {},
-                NestedPageFault{addr, access_flags} => {
-                    debug!("addr {:#x} access {:#x}", addr, access_flags);
-                    assert_eq!(addr, 0x2200_0000.into(), "Now we ONLY handle pflash#2.");
-                    let mapping_flags = MappingFlags::from_bits(0xf).unwrap();
-                    // Passthrough-Mode
-                    let _ = aspace.map_linear(addr, addr.as_usize().into(), 4096, mapping_flags);
+                // NestedPageFault{addr, access_flags} => {
+                //     debug!("addr {:#x} access {:#x}", addr, access_flags);
+                //     assert_eq!(addr, 0x2200_0000.into(), "Now we ONLY handle pflash#2.");
+                //     let mapping_flags = MappingFlags::from_bits(0xf).unwrap();
+                //     // // Passthrough-Mode
+                //     // let _ = aspace.map_linear(addr, addr.as_usize().into(), 4096, mapping_flags);
 
-                    /*
-                    // Emulator-Mode
-                    // Pretend to load file to fill buffer.
-                    let buf = "pfld";
-                    aspace.map_alloc(addr, 4096, mapping_flags, true);
-                    aspace.write(addr, buf.as_bytes());
-                    */
-                },
+                    
+                //     // Emulator-Mode
+                //     // Pretend to load file to fill buffer.
+                //     let buf = "pfld";
+                //     aspace.map_alloc(addr, 4096, mapping_flags, true);
+                //     aspace.write(addr, buf.as_bytes());
+                    
+                // },
+                // _ => {
+                //     panic!("Unhandled VM-Exit: {:?}", exit_reason);
+                // }
+            NestedPageFault { addr, access_flags } => {
+    debug!("addr {:#x} access {:#x}", addr, access_flags);
+    assert_eq!(addr, 0x2200_0000.into(), "Now we ONLY handle pflash#2.");
+
+    let mapping_flags = MappingFlags::from_bits(0xf).unwrap();
+
+    // ===== Emulator-Mode: 从 /pflash.bin 读取内容 =====
+    const PFLASH_FILE: &str = "/pflash.bin"; // 文件名需与 update_disk.sh 一致
+
+    // 1. 打开 PFlash 后备文件
+    let (file, file_size) = open_image_file(PFLASH_FILE)
+        .expect("Failed to open PFlash backup file");
+
+    // 2. 确保文件大小不超过一页（4KB）
+    if file_size > 4096 {
+        panic!("PFlash file too large (>4KB): {}", file_size);
+    }
+
+    // 3. 分配一页物理内存，并映射到 Guest 的 GPA (0x2200_0000)
+    aspace.map_alloc(addr, 4096, mapping_flags, true)
+        .expect("Failed to allocate page for PFlash");
+
+    // 4. 读取文件内容到缓冲区
+    let mut buffer = [0u8; 4096];
+    use std::io::Read;
+    let mut reader = std::io::BufReader::new(file);
+    reader.read_exact(&mut buffer[..file_size])
+        .expect("Failed to read PFlash file");
+
+    // 5. 将内容写入 Guest 的 GPA 空间
+    aspace.write(addr, &buffer[..file_size])
+        .expect("Failed to write PFlash content to GPA");
+}
                 _ => {
                     panic!("Unhandled VM-Exit: {:?}", exit_reason);
                 }

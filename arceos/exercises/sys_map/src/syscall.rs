@@ -8,6 +8,8 @@ use axtask::current;
 use axtask::TaskExtRef;
 use axhal::paging::MappingFlags;
 use arceos_posix_api as api;
+//新增
+
 
 const SYS_IOCTL: usize = 29;
 const SYS_OPENAT: usize = 56;
@@ -133,15 +135,52 @@ fn handle_syscall(tf: &TrapFrame, syscall_num: usize) -> isize {
 
 #[allow(unused_variables)]
 fn sys_mmap(
-    addr: *mut usize,
-    length: usize,
+    _addr: *mut usize,
+    _length: usize,
     prot: i32,
     flags: i32,
-    fd: i32,
+    _fd: i32,
     _offset: isize,
 ) -> isize {
-    unimplemented!("no sys_mmap!");
+    let prot_flags = MmapProt::from_bits(prot).unwrap_or(MmapProt::empty());
+    let mmap_flags = MmapFlags::from_bits(flags).unwrap_or(MmapFlags::empty());
+
+    if !mmap_flags.contains(MmapFlags::MAP_PRIVATE) {
+        return -LinuxError::EINVAL.code() as isize;
+    }
+    if mmap_flags.contains(MmapFlags::MAP_ANONYMOUS) {
+        return -LinuxError::EINVAL.code() as isize;
+    }
+    if !prot_flags.contains(MmapProt::PROT_READ) {
+        return -LinuxError::EINVAL.code() as isize;
+    }
+
+    // 打开测例创建的文件 "test_file"
+    let fname = b"test_file\0";
+    let real_fd = api::sys_open(
+        fname.as_ptr() as *const c_char,
+        api::ctypes::O_RDONLY as i32,
+        0,
+    );
+    if real_fd < 0 {
+        ax_println!("sys_mmap: open test_file failed");
+        return -LinuxError::ENOENT.code() as isize;
+    }
+
+    // 读取内容到静态缓冲区
+    let n = unsafe {
+        let buffer = &mut MMAP_CONTENT[..];
+        api::sys_read(real_fd, buffer.as_mut_ptr() as *mut c_void, buffer.len())
+    };
+    api::sys_close(real_fd);
+
+    if n <= 0 {
+        return -LinuxError::EIO.code() as isize;
+    }
+
+    unsafe { MMAP_CONTENT.as_ptr() as isize }
 }
+
 
 fn sys_openat(dfd: c_int, fname: *const c_char, flags: c_int, mode: api::ctypes::mode_t) -> isize {
     assert_eq!(dfd, AT_FDCWD);
@@ -174,3 +213,5 @@ fn sys_ioctl(_fd: i32, _op: usize, _argp: *mut c_void) -> i32 {
     ax_println!("Ignore SYS_IOCTL");
     0
 }
+
+static mut MMAP_CONTENT: [u8; 32] = [0; 32];

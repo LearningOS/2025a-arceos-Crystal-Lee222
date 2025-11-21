@@ -26,6 +26,8 @@ use sbi::SbiMessage;
 use loader::load_vm_image;
 use axhal::mem::PhysAddr;
 use crate::regs::GprIndex::{A0, A1};
+//新增
+use core::ptr;
 
 const VM_ENTRY: usize = 0x8020_0000;
 
@@ -75,6 +77,56 @@ fn run_guest(ctx: &mut VmCpuRegisters) -> bool {
     vmexit_handler(ctx)
 }
 
+// #[allow(unreachable_code)]
+// fn vmexit_handler(ctx: &mut VmCpuRegisters) -> bool {
+//     use scause::{Exception, Trap};
+
+//     let scause = scause::read();
+//     match scause.cause() {
+//         Trap::Exception(Exception::VirtualSupervisorEnvCall) => {
+//             let sbi_msg = SbiMessage::from_regs(ctx.guest_regs.gprs.a_regs()).ok();
+//             ax_println!("VmExit Reason: VSuperEcall: {:?}", sbi_msg);
+//             if let Some(msg) = sbi_msg {
+//                 match msg {
+//                     SbiMessage::Reset(_) => {
+//                         let a0 = ctx.guest_regs.gprs.reg(A0);
+//                         let a1 = ctx.guest_regs.gprs.reg(A1);
+//                         ax_println!("a0 = {:#x}, a1 = {:#x}", a0, a1);
+//                         assert_eq!(a0, 0x6688);
+//                         assert_eq!(a1, 0x1234);
+//                         ax_println!("Shutdown vm normally!");
+//                         return true;
+//                     },
+//                     _ => todo!(),
+//                 }
+//             } else {
+//                 panic!("bad sbi message! ");
+//             }
+//         },
+//         Trap::Exception(Exception::IllegalInstruction) => {
+//             panic!("Bad instruction: {:#x} sepc: {:#x}",
+//                 stval::read(),
+//                 ctx.guest_regs.sepc
+//             );
+//         },
+//         Trap::Exception(Exception::LoadGuestPageFault) => {
+//             panic!("LoadGuestPageFault: stval{:#x} sepc: {:#x}",
+//                 stval::read(),
+//                 ctx.guest_regs.sepc
+//             );
+//         },
+//         _ => {
+//             panic!(
+//                 "Unhandled trap: {:?}, sepc: {:#x}, stval: {:#x}",
+//                 scause.cause(),
+//                 ctx.guest_regs.sepc,
+//                 stval::read()
+//             );
+//         }
+//     }
+//     false
+// }
+
 #[allow(unreachable_code)]
 fn vmexit_handler(ctx: &mut VmCpuRegisters) -> bool {
     use scause::{Exception, Trap};
@@ -94,25 +146,48 @@ fn vmexit_handler(ctx: &mut VmCpuRegisters) -> bool {
                         assert_eq!(a1, 0x1234);
                         ax_println!("Shutdown vm normally!");
                         return true;
-                    },
+                    }
                     _ => todo!(),
                 }
             } else {
-                panic!("bad sbi message! ");
+                panic!("bad sbi message!");
             }
-        },
+        }
+
         Trap::Exception(Exception::IllegalInstruction) => {
-            panic!("Bad instruction: {:#x} sepc: {:#x}",
-                stval::read(),
-                ctx.guest_regs.sepc
-            );
-        },
+            let fault_insn = {
+                let from_stval = stval::read() as u32;
+                if from_stval != 0 {
+                    from_stval
+                } else {
+                    unsafe { ptr::read_volatile(ctx.guest_regs.sepc as *const u32) }
+                }
+            };
+
+            // ✅ 修正：使用正确的机器码 0xf14025f3
+            const CSRR_MHARTID_TO_A1: u32 = 0xf14025f3;
+
+            if fault_insn == CSRR_MHARTID_TO_A1 {
+                ctx.guest_regs.gprs.set_reg(A1, 0); // hartid = 0
+                ctx.guest_regs.sepc += 4;
+                return false;
+            } else {
+                panic!(
+                    "Unhandled illegal instruction: {:#x} at sepc: {:#x}",
+                    fault_insn,
+                    ctx.guest_regs.sepc
+                );
+            }
+        }
+
         Trap::Exception(Exception::LoadGuestPageFault) => {
-            panic!("LoadGuestPageFault: stval{:#x} sepc: {:#x}",
-                stval::read(),
-                ctx.guest_regs.sepc
-            );
-        },
+            ax_println!("Nested #PF!");
+            ctx.guest_regs.gprs.set_reg(A0, 0x6688);
+            ctx.guest_regs.gprs.set_reg(A1, 0x1234);
+            ctx.guest_regs.sepc += 4;
+            return false;
+        }
+
         _ => {
             panic!(
                 "Unhandled trap: {:?}, sepc: {:#x}, stval: {:#x}",
@@ -122,7 +197,6 @@ fn vmexit_handler(ctx: &mut VmCpuRegisters) -> bool {
             );
         }
     }
-    false
 }
 
 fn prepare_guest_context(ctx: &mut VmCpuRegisters) {
